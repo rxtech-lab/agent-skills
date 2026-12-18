@@ -1,104 +1,51 @@
-# GitHub Actions Workflow
+# CI and new versions
 
-## Table of Contents
+## Choose one release owner
 
-- [Trigger](#trigger)
-- [Job 1: Build (macOS)](#job-1-build-macos)
-- [Job 2: Deploy (Ubuntu)](#job-2-deploy-ubuntu)
-- [Archive Command](#archive-command)
-- [DNS Setup](#dns-setup)
+Inspect .release, .releaserc*, release.config.*, package scripts and existing tag consumers first. Preserve their format and location. Never source unknown config as shell. Both reference projects use scripts/ with workflow_dispatch. For a greenfield .release setup, use a tracked .release/ directory for **public code only**. Ignore local credentials, Keychains, profiles, dist and derived data separately.
 
-## Trigger
+For the dispatch pattern, copy [release.yml](../assets/release.yml) to .github/workflows/release.yml and [release-version.py](../scripts/release-version.py) and [verify-update.py](../scripts/verify-update.py) to .release/. Implement these dependencies before dispatching.
 
-**File:** `.github/workflows/macos-release.yml`
+| Dependency | Contract |
+| --- | --- |
+| check.yml | Expose workflow_call, PR and default-branch checks. Run Apple builds, tests and relevant web checks. Require all applicable jobs in the aggregate check. |
+| .release/release-mac.sh | Executable [project-specific signing hook](scripts.md) outputs dist/$DMG and cleans up signing state even on failure. |
+| .release/appcast.sh | Executable [Sparkle hook](sparkle-integration.md) consumes dist/notes.md and final DMG. Produce and verify dist/appcast.xml. |
+| updates.yml | Adapt [Pages workflow](../assets/updates.yml) and [distribution checks](distribution.md). |
 
-The workflow responds to two event types:
+Set the actual DMG name, branch, repo guard, environment, runner, toolchain, LFS and secret names. Use full history. Keep credentials scoped to trusted jobs and steps. Verify available runner labels before adopting a self-hosted Mac. Isolate fork and untrusted PRs from persistent signing machines. Apply environment protection to signing and publishing where appropriate. Run actionlint on the resulting workflows and check the executable bits.
 
-| Event | Behavior |
-|-------|----------|
-| `push` | Build only — no signing, notarization skipped (`SKIP_NOTARIZE=true`) |
-| `release` (type: `released`) | Full pipeline — signing, notarization, appcast generation, and deploy |
+## Version policy
 
-## Job 1: Build (macOS)
+The bundled helper supports a single stable product. Fetch tags and full history. Preview locally with `python3 .release/release-version.py`. It emits tag and previous_tag without mutating Git. The first release defaults to v1.0.0. From the highest stable numeric tag, breaking changes take major priority, feat minor, fix/perf/revert patch. Ignore prerelease tags. Stop for unrelated history, a shallow clone or no releasable changes. NEXT_VERSION accepts a strictly newer stable X.Y.Z with optional v. Adapt for product-prefixed tags or maintenance branches.
 
-**Runner:** `self-hosted` (macOS)
+Stamp MARKETING_VERSION from the tag without v. Use GITHUB_RUN_NUMBER as CURRENT_PROJECT_VERSION only if greater than every shipped Sparkle build. Compare with the verified prior feed before signing. Preserve numbering across workflow renames, migrations and different release channels. Use an explicit monotonic offset or an existing build counter when necessary. Compare the archived app and feed.
 
-Steps in order:
+If semantic-release owns versions, keep .releaserc and its installed plugins. A minimal example for an existing main-based semantic-release setup is
 
-1. **Checkout** repository
-2. **Setup tooling** — Bun, Xcode (latest-stable), Python
-3. **Decode secrets** — write `Secrets.xcconfig` and `.env` from base64 GitHub Secrets
-4. **Start backend** — install dependencies, run backend + worker servers
-5. **Generate OpenAPI spec** — from running backend
-6. **Install CI tools** — `create-dmg`, `xcpretty`, `markdown` (Python package)
-7. **Import certificate** — decode `.p12` from `BUILD_CERTIFICATE_BASE64`, import to temporary keychain
-8. **Import provisioning profile** — decode from `PROVISIONING_PROFILE_BASE64`, copy to `~/Library/MobileDevice/Provisioning Profiles/`
-9. **Patch manual signing** — run `ci-set-manual-signing.sh` with signing identity and profile name
-10. **Update version numbers** — run `update-version.sh` with version from release tag and run number as build number
-11. **xcodebuild archive** — build Release archive with hardened runtime (see [Archive Command](#archive-command))
-12. **Sign Sparkle artifacts** — run `sign-sparkle.sh` to re-sign all Sparkle framework binaries
-13. **Create DMG + notarize** — run `notary.sh` to create DMG, submit to Apple notary, and staple
-14. **Generate appcast** — run `generate-appcast.sh` to create appcast.xml with EdDSA signatures
-15. **Upload DMG** — attach DMG to the GitHub Release as a release asset
-16. **Upload artifacts** — upload appcast.xml and release notes HTML as workflow artifacts for the deploy job
-
-### Certificate import example
-
-```bash
-# Create temporary keychain
-security create-keychain -p "$KEYCHAIN_PASSWORD" $KEYCHAIN_PATH
-security set-keychain-settings -lut 21600 $KEYCHAIN_PATH
-security unlock-keychain -p "$KEYCHAIN_PASSWORD" $KEYCHAIN_PATH
-
-# Import certificate
-echo "$BUILD_CERTIFICATE_BASE64" | base64 --decode > certificate.p12
-security import certificate.p12 -P "$P12_PASSWORD" -A \
-  -t cert -f pkcs12 -k $KEYCHAIN_PATH
-security set-key-partition-list -S apple-tool:,apple: \
-  -k "$KEYCHAIN_PASSWORD" $KEYCHAIN_PATH
-security list-keychain -d user -s $KEYCHAIN_PATH
+```json
+{
+  "branches": ["main"],
+  "tagFormat": "v${version}",
+  "plugins": ["@semantic-release/commit-analyzer", "@semantic-release/release-notes-generator", "@semantic-release/github"]
+}
 ```
 
-## Job 2: Deploy (Ubuntu)
+Use the project's pinned toolchain and preview with `semantic-release --dry-run` in an authorized environment. Preserve existing asset hooks and notes. In an existing release-event pipeline, consume the event tag, verify the checked-out SHA against that tag and attach the verified files to that release. Do not create a second release. Keep push-only builds unsigned where configured. For automatic stable pushes, enable publication only when requested and gate on trusted branch checks, serial execution and releasable changes.
 
-**Runner:** `ubuntu-latest`
-**Condition:** Only runs on `release` events
+## Dispatch and recover
 
-Steps:
+For the template, once the workflow is on the default branch, select **one** command for the requested mode. Omit optional inputs to calculate version and notes.
 
-1. **Download artifacts** — appcast.xml and release notes HTML from the build job
-2. **Prepare Pages payload** — organize files into a deployment directory:
-   - `appcast.xml`
-   - `release_notes.html`
-   - `CNAME` (e.g. `update.linda.rxlab.app`)
-3. **Deploy to GitHub Pages** — using the `actions/deploy-pages` action
-
-## Archive Command
-
-```bash
-xcodebuild archive \
-  -project ios/ios.xcodeproj \
-  -scheme LindaAssistant \
-  -configuration Release \
-  -destination "platform=macOS" \
-  -archivePath output/output.xcarchive \
-  -skipPackagePluginValidation \
-  OTHER_CODE_SIGN_FLAGS="--options=runtime --timestamp"
+```sh
+# Verification includes real Apple submissions
+gh workflow run release.yml -R "$OWNER_REPO" --ref main -f publish=false
+# Publication is a separate run. Pin the reviewed version when appropriate.
+gh workflow run release.yml -R "$OWNER_REPO" --ref main -f publish=true -f next_version="$VERSION"
 ```
 
-Key flags:
+Identify the new workflow_dispatch run by repo, workflow, ref, SHA and dispatch time. Watch its ID with `gh run watch "$RUN_ID" -R "$OWNER_REPO" --exit-status`. Verify version, inputs and actual step conclusions. When a workflow change fixes CI, dispatch the new SHA. A rerun uses the old revision. For transient failures or corrected credentials, retry that revision only if still appropriate.
 
-| Flag | Purpose |
-|------|---------|
-| `-configuration Release` | Use Release build settings (optimized, signed) |
-| `-destination "platform=macOS"` | Build for macOS (not iOS) |
-| `-skipPackagePluginValidation` | Allow SPM plugins without sandbox checks |
-| `OTHER_CODE_SIGN_FLAGS="--options=runtime --timestamp"` | Enable hardened runtime (required for notarization) |
+Stage exactly one verified DMG in a clean output directory. Timestamped paths such as dist/*/Product.dmg can preserve a directory level on artifact download. Normalize before upload or require exactly one match after download. Verification must skip artifact uploads, tags, releases, Pages and production deploys. On publish, check the latest stable baseline again if any other writer exists. Verify the final tag resolves to the tested SHA. If publication partly succeeded, inspect tag, draft, assets and signatures before retry. Recover Pages from verified assets. Never silently overwrite a published version.
 
-## DNS Setup
-
-For the update feed URL (e.g. `update.linda.rxlab.app`):
-
-1. Create a CNAME DNS record: `update.linda.rxlab.app` → `rxtech-lab.github.io`
-2. Enable GitHub Pages on the repo: Settings → Pages → Source: GitHub Actions
-3. The deploy job publishes appcast.xml and release notes to this domain
+Use a reusable workflow or dependent job for downstream operations. [GitHub event behavior](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow) means a release created with GITHUB_TOKEN generally won't start a separate release-event workflow. Use a scoped GitHub App or approved release token if required. Only include project-specific deploys when requested or already part of release. For FlowcyDraw-style deployments, verify image accessibility, exact tags, migrations, rollout and health independently.

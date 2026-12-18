@@ -1,119 +1,49 @@
-# Scripts Reference
+# Implement the Mac release hook
 
-## Table of Contents
+Adapt existing scripts in place. The [dispatch template](../assets/release.yml) invokes one executable .release/release-mac.sh. Use strict shell error handling, umask 077 and a private per-run working directory. Do not commit build products.
 
-- [ci-set-manual-signing.sh](#ci-set-manual-signingsh)
-- [update-version.sh](#update-versionsh)
-- [sign-sparkle.sh](#sign-sparklesh)
-- [notary.sh](#notarysh)
-- [generate-appcast.sh](#generate-appcastsh)
-- [convert-markdown.py](#convert-markdownpy)
-- [update-xml.py](#update-xmlpy)
+1. Run the [identity and profile preflight](secrets.md). Register cleanup before import. Restrict Keychain access to required tools and set the codesign partition list. Keep existing search entries. Serialize shared Mac mutations or isolate workers. Remove only profiles installed by this job, delete the temporary Keychain and restore runner state on failure too. Avoid passing unrelated credentials into build scripts.
+2. Generate the project from its source if needed. Resolve pinned packages. Fetch needed LFS resources explicitly when skip-smudge is enabled. Check the app's expected team against independent project settings. Configure profiles per target. A main app iCloud profile rarely belongs on Quick Look, an App Clip or a helper.
+3. Archive with the actual container, shared scheme and Release settings. Use a target-specific xcconfig or generator where global flags would affect unrelated targets. Example for a single identity
 
-All scripts are in `scripts/` and run from the project root.
+```bash
+xcodebuild archive -project "$PROJECT" -scheme "$SCHEME" -configuration Release \
+  -destination 'generic/platform=macOS' -archivePath "$work/Mac.xcarchive" \
+  -derivedDataPath "$work/DerivedData" CODE_SIGN_STYLE=Manual \
+  DEVELOPMENT_TEAM="$APPLE_TEAM_ID" CODE_SIGN_IDENTITY="$fingerprint" \
+  MARKETING_VERSION="${RELEASE_TAG#v}" CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" \
+  ENABLE_HARDENED_RUNTIME=YES
+```
 
-## ci-set-manual-signing.sh
+4. Stage the archived .app with ditto. Verify its plist, resources, executable slices, embedded profile and signed entitlements. Check production endpoints and Sparkle settings. Preserve Release entitlements when resealing. Allow a reduced-capability build only for an explicitly scoped diagnostic. Never publish that build.
+5. Inspect embedded code including frameworks, XPC services, helpers and any Mach-O tools inside bundled archives. Sign as needed from the inside out using Developer ID, runtime and secure timestamps. For Sparkle inspect Downloader/Installer XPC, Updater.app and Autoupdate before the framework and main app. Preserve each target's own entitlements. Use `codesign --verify --deep --strict` for verification. Compare entitlements, team, authority and nested signatures after signing.
+6. Submit the app as a ZIP, staple the app, then build a signed DMG containing that exact app and an Applications symlink. Submit and staple the DMG separately. For example, after creating the temporary Keychain profile
 
-**Usage:** `scripts/ci-set-manual-signing.sh <identity> <profile_name>`
+```bash
+notarize() {
+  local upload=$1 target=$2 result="$work/submission.json"
+  local auth=(--keychain-profile "$NOTARY_PROFILE" --keychain "$keychain")
+  if ! xcrun notarytool submit "$upload" "${auth[@]}" --wait --output-format json > "$result" ||
+     [[ $(plutil -extract status raw "$result") != Accepted ]]; then
+    local id
+    if id=$(plutil -extract id raw "$result"); then
+      xcrun notarytool log "$id" "${auth[@]}"
+    fi
+    return 1
+  fi
+  xcrun stapler staple "$target"
+  xcrun stapler validate "$target"
+}
+# stage contains just the signed app at this point
+ditto -c -k --keepParent "$app" "$work/app.zip"
+notarize "$work/app.zip" "$app"
+spctl -a -t execute -vv "$app"
+ln -s /Applications "$stage/Applications"
+hdiutil create -srcfolder "$stage" -format UDZO -volname "$PRODUCT" "$work/$DMG"
+codesign --timestamp --sign "$fingerprint" "$work/$DMG"
+notarize "$work/$DMG" "$work/$DMG"
+spctl -a -t open --context context:primary-signature -vv "$work/$DMG"
+cp "$work/$DMG" "dist/$DMG"
+```
 
-Patches `project.pbxproj` to switch from Automatic to Manual code signing for the Release build configuration. Uses `sed` to replace `CODE_SIGN_STYLE`, `CODE_SIGN_IDENTITY`, and `PROVISIONING_PROFILE_SPECIFIER` in-place using the target's UUID.
-
-| Argument | Description | Example |
-|----------|-------------|---------|
-| `identity` | Full signing identity | `"Developer ID Application: Your Name (TEAMID)"` |
-| `profile_name` | Provisioning profile name | `"LindaAssistant Developer ID"` |
-
-## update-version.sh
-
-**Usage:** `scripts/update-version.sh <version> [build_number]`
-
-Updates `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION` in `project.pbxproj` globally. Typically called with the version extracted from the release tag and the GitHub Actions run number as the build number.
-
-| Argument | Description | Example |
-|----------|-------------|---------|
-| `version` | Semver version from release tag | `1.2.3` |
-| `build_number` | Optional build number (defaults to existing) | `42` |
-
-## sign-sparkle.sh
-
-**Usage:** `scripts/sign-sparkle.sh`
-
-Re-signs all Sparkle framework binaries inside the `.xcarchive` with hardened runtime and timestamp. This is required for Apple notarization to pass.
-
-Signs the following components in order:
-
-1. XPC services: Downloader, Installer
-2. Updater.app
-3. Autoupdate binary
-4. Sparkle framework itself
-5. Main app bundle
-
-**Environment variables:**
-
-| Variable | Description |
-|----------|-------------|
-| `SIGNING_CERTIFICATE_NAME` | Full signing identity (e.g. `"Developer ID Application: ..."`) |
-
-## notary.sh
-
-**Usage:** `scripts/notary.sh`
-
-Creates a DMG from the archived app using `create-dmg`, then submits it to Apple's notarization service via `xcrun notarytool`. After notarization succeeds, staples the ticket to the DMG.
-
-**Environment variables:**
-
-| Variable | Required | Description |
-|----------|----------|-------------|
-| `APPLE_ID` | Yes | Apple ID email for notarization |
-| `APPLE_ID_PWD` | Yes | App-specific password for notarization |
-| `APPLE_TEAM_ID` | Yes | Apple Developer Team ID |
-| `SKIP_NOTARIZE` | No | Set to `true` to skip notarization (for non-release CI builds) |
-
-## generate-appcast.sh
-
-**Usage:** `scripts/generate-appcast.sh`
-
-Generates the Sparkle appcast.xml feed:
-
-1. Writes the EdDSA private key to a temporary file
-2. Converts release notes from Markdown to HTML (via `convert-markdown.py`)
-3. Runs `bin/generate_appcast` to create `appcast.xml` with download URLs pointing to GitHub Release assets
-4. Patches the XML with release notes links and build numbers (via `update-xml.py`)
-
-**Environment variables:**
-
-| Variable | Description |
-|----------|-------------|
-| `SPARKLE_KEY` | Sparkle EdDSA private key |
-| `VERSION` | Release version (e.g. `1.2.3`) |
-| `BUILD_NUMBER` | Build number (GitHub Actions run number) |
-| `RELEASE_TAG` | Git release tag (e.g. `v1.2.3`) |
-| `RELEASE_NOTE` | Release notes in Markdown format |
-| `GITHUB_REPOSITORY` | Repository in `owner/repo` format |
-
-## convert-markdown.py
-
-**Usage:** `scripts/convert-markdown.py <input.md> <output.html>`
-
-Converts Markdown release notes to a styled HTML page with:
-
-- System font (`-apple-system`)
-- Dark mode support via `prefers-color-scheme`
-- Code block styling
-
-Used by Sparkle to display release notes in the update dialog.
-
-## update-xml.py
-
-**Usage:** `scripts/update-xml.py <appcast.xml> <notes_path> [build_number]`
-
-Patches the generated `appcast.xml` to add:
-
-- `<sparkle:releaseNotesLink>` — points to the HTML release notes file deployed alongside the appcast
-- `<sparkle:version>` — the build number for each item
-
-| Argument | Description |
-|----------|-------------|
-| `appcast.xml` | Path to the generated appcast file |
-| `notes_path` | Path or URL to the HTML release notes |
-| `build_number` | Optional build number to inject |
+Use a fresh dist directory. Retain submission IDs for diagnostics. On a timeout query the existing submission before resubmitting. Mount the final image read-only and check the app inside. Detach after checking. Do not modify either payload after Sparkle signing. See [Apple's notarization workflow](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow/).

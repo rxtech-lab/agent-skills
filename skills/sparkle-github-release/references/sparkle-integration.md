@@ -1,115 +1,38 @@
-# Sparkle Integration
+# Sparkle client and update production
 
-## Table of Contents
+## Ship the direct-download client
 
-- [Info.plist Configuration](#infoplist-configuration)
-- [Swift App Entry Point](#swift-app-entry-point)
-- [SPM Dependency](#spm-dependency)
-- [Binary: generate_appcast](#binary-generate_appcast)
+Add [Sparkle](https://github.com/sparkle-project/Sparkle) through the project's package manager. Pin a compatible version and use its matching CLI tools. Link and embed only for the direct macOS target. For a shared target use a distribution flag plus platform guards. Keep Debug, tests, iOS, extensions and Mac App Store builds free of active update checks. Check the archived store product for accidental Sparkle embedding.
 
-## Info.plist Configuration
+- Set SUFeedURL to the final HTTPS appcast and SUPublicEDKey to the pinned 32-byte Ed25519 public key in base64. Set SUEnableAutomaticChecks according to the chosen launch policy. For signed feeds on supported Sparkle versions set both SURequireSignedFeed and SUVerifyUpdateBeforeExtraction. Check [Sparkle requirements](https://sparkle-project.org/documentation/) before enabling on existing clients. Check bundle identifier enforcement where supported. Follow [sandbox configuration](https://sparkle-project.org/documentation/sandboxing/) for installer launcher, downloader and entitlements.
+- Retain one SPUStandardUpdaterController in the app lifecycle on the main actor. Start after validating the configuration. For an explicit launch check call updater.checkForUpdatesInBackground() once if automaticallyChecksForUpdates is enabled and the updater is available. Avoid duplicate checks from window creation. Respect opt-out on relaunch.
+- In CommandGroup(after: .appInfo), wire **Check for Updates…** to controller.checkForUpdates(nil). Observe updater.canCheckForUpdates for availability. Bind **Automatically Check for Updates** to updater.automaticallyChecksForUpdates. Keep manual checks available when automatic checks are off.
+- Verify against the installed Release build. Inspect the plist in the actual archive, the framework and nested signatures. Test manual checks, startup enabled and disabled, release notes, download, replacement and relaunch. An empty feed tests connectivity only.
 
-Add these entries to your macOS app's `Info.plist`:
+## Pin the trust root
 
-```xml
-<key>SUEnableInstallerLauncherService</key>
-<true/>
-<key>SUFeedURL</key>
-<string>https://update.linda.rxlab.app/appcast.xml</string>
-<key>SUPublicEDKey</key>
-<string>YOUR_PUBLIC_ED_KEY_HERE</string>
+Check prior shipped keys before generating one. For a new app use `generate_keys --account "$BUNDLE_ID"` from the pinned Sparkle tools and read the public key with the same account and -p. Keep a secured backup. Never print the private key. Follow the [secret selection](secrets.md) step even when an org key is available. Verify the pinned public key independently from the candidate signing secret. Never change the shipped trust root to make CI pass. Use Sparkle's documented key rotation procedure for real migrations.
+
+## Implement .release/appcast.sh
+
+Use a fresh directory and only the final stapled DMG. Match the Markdown basename to the disk image. Use the identical notes file for GitHub and Sparkle. Keep the verified release tag in the enclosure URL. The website can use a moving latest link. For the single-item template, use a simple URL-safe filename, provision Python 3 with the cryptography package, and set bin to the pinned package's artifact tools. Adapt flags to that tool version.
+
+```bash
+set -euo pipefail
+stage=$(mktemp -d "$RUNNER_TEMP/feed.XXXXXX")
+prefix="https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG/"
+cp "dist/$DMG" "$stage/$DMG"
+cp dist/notes.md "$stage/${DMG%.dmg}.md"
+key=${SPARKLE_PRIVATE_KEY:?}
+unset SPARKLE_PRIVATE_KEY
+printf '%s\n' "$key" | "$bin/generate_appcast" --ed-key-file - \
+  --download-url-prefix "$prefix" --embed-release-notes \
+  --full-release-notes-url "https://github.com/$GITHUB_REPOSITORY/releases/tag/$RELEASE_TAG" "$stage"
+unset key
+python3 .release/verify-update.py "$stage/appcast.xml" --key "$SPARKLE_PUBLIC_ED_KEY" \
+  --dmg "dist/$DMG" --url "$prefix$DMG" --version "${RELEASE_TAG#v}" \
+  --build "$GITHUB_RUN_NUMBER" --notes dist/notes.md --minimum-os "$MIN_OS"
+cp "$stage/appcast.xml" dist/appcast.xml
 ```
 
-| Key | Purpose |
-|-----|---------|
-| `SUEnableInstallerLauncherService` | Enable Sparkle's installer launcher XPC service |
-| `SUFeedURL` | URL to the appcast.xml feed (hosted on GitHub Pages) |
-| `SUPublicEDKey` | EdDSA public key for verifying update signatures |
-
-The public key is generated alongside the private key using `bin/generate_keys` from Sparkle. The private key becomes the `SPARKLE_KEY` GitHub secret; the public key goes into `Info.plist`.
-
-## Swift App Entry Point
-
-Import Sparkle conditionally for macOS and initialize the updater controller. The app entry point is shared between iOS and macOS using `#if os(macOS)` guards:
-
-```swift
-#if os(macOS)
-    import Sparkle
-#endif
-
-#if os(macOS)
-    private var updaterController: SPUStandardUpdaterController?
-#endif
-
-@main
-struct iosApp: App { // Shared entry point — Sparkle code is macOS-only via #if guards
-    init() {
-        #if os(macOS)
-            updaterController = SPUStandardUpdaterController(
-                startingUpdater: true,
-                updaterDelegate: nil,
-                userDriverDelegate: nil
-            )
-        #endif
-    }
-
-    var body: some Scene {
-        WindowGroup { /* ... */ }
-        #if os(macOS)
-        .commands {
-            CommandGroup(after: .appInfo) {
-                Button("Check for Updates...") {
-                    updaterController?.checkForUpdates(nil)
-                }
-            }
-        }
-        #endif
-    }
-}
-```
-
-Key points:
-
-- Use `#if os(macOS)` guards since Sparkle is macOS-only
-- `SPUStandardUpdaterController(startingUpdater: true, ...)` starts checking for updates on launch
-- The "Check for Updates..." menu item is added to the app menu after "About"
-- `updaterController` is stored as a property to keep the controller alive
-
-## SPM Dependency
-
-Add Sparkle via Swift Package Manager in Xcode:
-
-1. File → Add Package Dependencies
-2. Enter URL: `https://github.com/sparkle-project/Sparkle`
-3. Set platform filter to **macOS only**
-4. Add to your macOS app target
-
-Or add directly to `Package.swift`:
-
-```swift
-dependencies: [
-    .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.0.0")
-]
-```
-
-With a target dependency filtered to macOS:
-
-```swift
-.target(
-    name: "MyApp",
-    dependencies: [
-        .product(name: "Sparkle", package: "Sparkle", condition: .when(platforms: [.macOS]))
-    ]
-)
-```
-
-## Binary: generate_appcast
-
-The `generate_appcast` binary from the Sparkle project is checked into the repo at `bin/generate_appcast`. It:
-
-- Scans a directory for DMG files
-- Generates `appcast.xml` with EdDSA signatures
-- Uses the private key provided via environment or key file
-- Creates download URLs based on the GitHub Release assets
-
-This binary is used by `scripts/generate-appcast.sh` during CI to produce the appcast feed.
+Add `--hardware arm64` for Apple silicon-only updates. Verify architecture restrictions against supported installed clients and the website. For older tools, HTML notes or multi-item feeds, preserve the compatible format and verify each relevant signature and notes link. Never edit signed XML after generation. If linked notes need signing, sign them before finalizing the feed. The [bundled verifier](../scripts/verify-update.py) implements Sparkle's Ed25519 signed XML trailer and embedded Markdown, not legacy unsigned RSS or delta archives.

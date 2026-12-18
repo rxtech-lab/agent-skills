@@ -1,95 +1,45 @@
-# Secrets Management
+# Choose and validate credentials
 
-## Table of Contents
+## Inventory first
 
-- [Required Secrets](#required-secrets)
-- [How to Generate Each Secret](#how-to-generate-each-secret)
-- [Adding or Rotating Secrets](#adding-or-rotating-secrets)
+Use the authenticated GitHub CLI against the actual release repo. Use the signing job's environment only if it has one. Repeat for a different publishing environment when relevant.
 
-## Required Secrets
-
-| Secret | Description |
-|--------|-------------|
-| `BUILD_CERTIFICATE_BASE64` | Developer ID Application certificate (.p12), base64-encoded |
-| `P12_PASSWORD` | Password for the .p12 certificate file |
-| `PROVISIONING_PROFILE_BASE64` | Developer ID provisioning profile, base64-encoded |
-| `SIGNING_CERTIFICATE_NAME` | Full signing identity, e.g. `"Developer ID Application: Your Name (TEAMID)"` |
-| `APPLE_ID` | Apple ID email for notarization |
-| `APPLE_ID_PWD` | App-specific password for notarization |
-| `APPLE_TEAM_ID` | Apple Developer Team ID |
-| `SPARKLE_KEY` | Sparkle EdDSA private key (from `generate_keys`) |
-| `SECRETS_XCCONFIG_BASE64` | Xcode build secrets config, base64-encoded |
-| `ADMIN_ENV_BASE64` | Backend .env for OpenAPI spec generation |
-
-## How to Generate Each Secret
-
-### Developer ID Certificate (`BUILD_CERTIFICATE_BASE64`, `P12_PASSWORD`)
-
-1. Go to Apple Developer Portal → Certificates → + → Developer ID Application
-2. Generate a CSR from Keychain Access, upload it, and download the certificate
-3. Import the certificate to Keychain Access
-4. Export as `.p12` file with a password
-5. Encode for GitHub: `base64 -i cert.p12 | pbcopy` → store as `BUILD_CERTIFICATE_BASE64`
-6. Store the .p12 password as `P12_PASSWORD`
-
-### Signing Identity (`SIGNING_CERTIFICATE_NAME`)
-
-After importing the certificate, find the full identity name in Keychain Access. It follows the format:
-
-```
-Developer ID Application: Your Name (TEAMID)
+```sh
+gh auth status
+gh repo view --json nameWithOwner,visibility,defaultBranchRef
+python3 "$SKILL/scripts/secret_inventory.py" "$OWNER_REPO" --environment "$SIGNING_ENV"
+gh variable list -R "$OWNER_REPO" --json name
 ```
 
-Store this exact string as the `SIGNING_CERTIFICATE_NAME` secret.
+Set SKILL to this skill's directory. Omit the environment flag for jobs without one. The helper uses the [Actions secrets API](https://docs.github.com/en/rest/actions/secrets) including the repo-specific organization-secrets endpoint. It prints names in [precedence order](https://docs.github.com/en/actions/reference/security/secrets). Environment overrides repository, which overrides organization. Check workflow mappings, reusable workflow forwarding, selected-repository grants and plan restrictions. An org-wide listing alone cannot establish access. A failed scope lookup means unknown. For a personal owner, skip org discovery. If gh is unavailable or access is incomplete, use equivalent metadata from GitHub settings or ask for the missing choice. Never assume the org has no secrets.
 
-### Provisioning Profile (`PROVISIONING_PROFILE_BASE64`)
+## Ask before using shared credentials
 
-1. Go to Apple Developer Portal → Profiles → + → Developer ID Application
-2. Select your App ID (e.g. `rxlab.lindaAssistant`) and the Developer ID certificate created above
-3. Download the `.provisionprofile` file
-4. Encode for GitHub: `base64 -i profile.provisionprofile | pbcopy` → store as `PROVISIONING_PROFILE_BASE64`
+For setup or reconfiguration, show the destination, target team from Release settings, relevant names by scope, overrides and missing entries. When relevant org secrets exist, use the native question tool or chat to ask something like
 
-### Sparkle EdDSA Keys (`SPARKLE_KEY`)
+> For OWNER/REPO targeting TEAM, should I reuse the available organization signing and notarization secrets after validating them, or create repository-specific secrets for this team? The existing repository override for NAME takes precedence. The app also needs MISSING.
 
-```bash
-# From the Sparkle tools (in bin/ or from Sparkle release)
-./bin/generate_keys
-# Outputs:
-#   Private key → save as SPARKLE_KEY secret
-#   Public key → set as SUPublicEDKey in Info.plist
-```
+Tailor the question to actual findings. Offer a mixed choice when appropriate. Confirm the intended team if ambiguous. Do not ask for secret values in chat. A choice to reuse does not authorize deleting overrides, changing org policy, exporting private keys or switching Apple teams. If an override blocks reuse, identify the exact collision and get a decision before replacing or removing it.
 
-The private key is used by CI to sign appcast entries. The public key is embedded in the app to verify updates.
+- **Reuse** the selected effective secrets only after a trusted preflight proves compatibility. If a shared set fails, stop signing, explain which check failed and ask whether to supply a matching repository set or correct the team selection. Keep the organization unchanged.
+- **Create** only the needed repo-scoped secrets. Confirm the approved source, exact destination, names and any replacements before sensitive transfers. Use protected stdin to `gh secret set NAME --repo OWNER/REPO` from the approved source with tracing disabled. Never echo or log values, put them in command history, pasteboards or artifacts, or request broad Keychain exports. Keep paired values consistent. Recheck names, then run the preflight again.
+- Preserve an existing explicit selection for repeat releases unless the team, key, effective scope or relevant configuration changed. Always validate before signing.
 
-### App-Specific Password (`APPLE_ID_PWD`)
+## Map names to the project
 
-1. Go to [appleid.apple.com](https://appleid.apple.com) → Sign-In and Security → App-Specific Passwords
-2. Generate a new password labeled "notarytool"
-3. Store as `APPLE_ID_PWD`
+| Inputs | Check |
+| --- | --- |
+| APPLE_TEAM_ID, SIGNING_CERTIFICATE_NAME | Match an independently established Release team and exact Developer ID Application identity. |
+| BUILD_CERTIFICATE_BASE64, P12_PASSWORD | One encrypted P12 with the intended certificate and private key. Update the pair together. |
+| APPLE_ID, APPLE_ID_PWD | Apple account with access to that team and app-specific password. Preserve a working notary API-key setup where used. |
+| MACOS_PROVISIONING_PROFILE_BASE64 or PROVISIONING_PROFILE_BASE64 | Only for targets needing restricted capabilities. Match Developer ID profile, bundle, team, expiry, certificate and requested entitlements. |
+| SPARKLE_PRIVATE_KEY or existing SPARKLE_KEY | Independent Ed25519 identity. Verify signatures against the app's pinned public key even when the Apple team matches. |
+| SPARKLE_PUBLIC_ED_KEY, SPARKLE_FEED_URL | Public variables or project constants. Compare with the archived plist and previous shipped app. |
 
-### Apple Team ID (`APPLE_TEAM_ID`)
+Keep project-specific build inputs such as SECRETS_XCCONFIG_BASE64 or ADMIN_ENV_BASE64 only where consumed. Use narrowly scoped publication tokens only where needed. Keep secrets out of PRs and untrusted refs. A masked name or successful import proves neither identity nor access.
 
-Find your Team ID at [developer.apple.com/account](https://developer.apple.com/account) → Membership Details.
+## Fail closed on team mismatch
 
-### Xcode Secrets Config (`SECRETS_XCCONFIG_BASE64`)
+In a trusted job compare APPLE_TEAM_ID with the intended team before passing build overrides. Import into a private temporary Keychain. Match the exact identity name including team, check the certificate subject OU, validity dates and private key, require one distinct valid fingerprint from `security find-identity -v -p codesigning "$keychain"`, and select it explicitly. Decode profiles with `security cms -D -i` into protected temporary storage. Validate notary credentials for that same team with `xcrun notarytool store-credentials` in the temporary Keychain. Report only which checks passed.
 
-Base64-encode your `Secrets.xcconfig` file containing build-time secrets (e.g. OAuth client IDs):
-
-```bash
-base64 -i Secrets.xcconfig | pbcopy
-```
-
-### Backend Environment (`ADMIN_ENV_BASE64`)
-
-Base64-encode the backend `.env` file used for OpenAPI spec generation during CI:
-
-```bash
-base64 -i admin/.env | pbcopy
-```
-
-## Adding or Rotating Secrets
-
-1. Go to the repository Settings → Secrets and variables → Actions
-2. Update or add the secret value
-3. For base64-encoded secrets, re-encode the updated file before pasting
-4. The next workflow run will automatically use the updated secret
+If import succeeds with no valid identity, check the selected full Xcode, certificate issuer and dates, search list, private key and trust chain. If missing, add only the matching Apple Developer ID intermediate (G2 or legacy) from Xcode or Apple's PKI to the temporary Keychain and retry once. Never bypass trust. Distinguish chain failure from wrong team or ambiguous identities before proposing new credentials. Confirm the final app's TeamIdentifier, authority and entitlements independently.

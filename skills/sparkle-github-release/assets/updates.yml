@@ -1,0 +1,56 @@
+# Feed-only Pages site. Adapt if another site already owns Pages.
+name: Deploy Sparkle updates
+on:
+  workflow_call:
+  workflow_dispatch:
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: stable-sparkle-pages
+  cancel-in-progress: false
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: github-pages
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Install feed verification dependency
+        run: python3 -m pip install cryptography
+      - name: Verify stable assets with the independently pinned app key
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLIC_KEY: ${{ vars.SPARKLE_PUBLIC_ED_KEY }}
+          DMG: MyApp.dmg
+          ALLOW_BOOTSTRAP: ${{ vars.ALLOW_SPARKLE_BOOTSTRAP }}
+        run: |
+          set -euo pipefail
+          mkdir site
+          tag=$(gh release list --exclude-drafts --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName // empty')
+          if [[ -z "$tag" ]]; then
+            test "$ALLOW_BOOTSTRAP" = true
+            cp .release/bootstrap.xml site/appcast.xml
+            python3 .release/verify-update.py site/appcast.xml --key "$PUBLIC_KEY" --bootstrap
+          else
+            [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = "$tag"
+            prefix="https://github.com/$GITHUB_REPOSITORY/releases/download/$tag"
+            curl --fail --location --proto '=https' "$prefix/appcast.xml" -o site/appcast.xml
+            curl --fail --location --proto '=https' "$prefix/$DMG" -o "$DMG"
+            gh release view "$tag" --json body --jq .body > notes.md
+            build=$(python3 -c 'import xml.etree.ElementTree as ET; print(ET.parse("site/appcast.xml").findtext("./channel/item/{http://www.andymatuschak.org/xml-namespaces/sparkle}version"))')
+            [[ "$build" =~ ^[1-9][0-9]*$ ]]
+            python3 .release/verify-update.py site/appcast.xml --key "$PUBLIC_KEY" \
+              --dmg "$DMG" --url "$prefix/$DMG" --version "${tag#v}" --build "$build" --notes notes.md
+          fi
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+      - uses: actions/deploy-pages@v5

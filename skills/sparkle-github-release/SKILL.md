@@ -1,98 +1,29 @@
 ---
 name: sparkle-github-release
-description: Set up and manage macOS app releases with Sparkle auto-update via GitHub Actions. Use when the user needs to (1) configure the macOS release pipeline (build, sign, notarize, distribute), (2) integrate Sparkle framework for auto-updates in a Swift macOS app, (3) create or modify the GitHub Actions release workflow (macos-release.yml), (4) generate or debug Sparkle appcast.xml feeds, (5) configure or rotate signing/notarization secrets, (6) set up GitHub Pages deployment for appcast hosting, (7) write or update CI scripts for code signing, notarization, or appcast generation, or (8) troubleshoot DMG creation, notarization failures, or Sparkle update issues.
+description: Set up, run or repair macOS direct distribution through GitHub Releases. Use for .release or .releaserc setup, automatic CI version bumps, Developer ID signing and notarization, GitHub organization versus repository secrets, Sparkle updates and release notes, GitHub Pages feeds, download websites, and companion Xcode Cloud workflows. For App Store-only distribution use the store pipeline.
 ---
 
-# Sparkle GitHub Release
+# Ship a macOS app through GitHub
 
-macOS app release pipeline: **GitHub Actions** for building, code signing, notarization, and Sparkle auto-update distribution.
+Work in the target repository. Resolve bundled paths relative to this skill. Implement missing pieces and exercise them within the user's scope. Keep existing release triggers and public URLs compatible.
 
-## Architecture
+## Establish the release path
 
-```
-GitHub Release (vX.Y.Z tag)
-         │
-         ▼
-  GitHub Actions (self-hosted macOS)
-         │
-         ├──► xcodebuild archive (manual signing, hardened runtime)
-         │
-         ├──► Sign Sparkle framework artifacts
-         │
-         ├──► Create DMG + notarize with Apple
-         │
-         ├──► Generate appcast.xml (EdDSA signatures)
-         │
-         ├──► Upload DMG to GitHub Release
-         │
-         ▼
-  GitHub Actions (ubuntu-latest)
-         │
-         └──► Deploy appcast.xml + release notes to GitHub Pages
-                    │
-                    ▼
-           update.{domain}/appcast.xml ◄── Sparkle checks for updates
-```
+1. Read local instructions, Git status, origin, visibility, default branch, latest stable release and tags, workflows and their downstream effects. Identify the shared Mac scheme, project generator, Release bundle ID, expected signing team, minimum OS, architectures, entitlements, previous build number, pinned Sparkle key, feed and download site. Check built settings, since project defaults may differ by target.
+2. Distinguish setup, verification, publication and repair. A verification run can still use private keys and submit binaries to Apple. For setup, run safe local checks and any authorized remote setup or verification. For a requested release, follow through to publication and live checks. A successful verification run creates no tag or release. Check whether publishing also triggers TestFlight, images or production deployment before dispatch.
+3. **Before choosing credentials**, run [secret inventory](references/secrets.md) with gh. When relevant organization secrets are found, ask the user whether to reuse them or create repository-specific secrets for the intended team. List shadowing overrides, missing names and any known mismatches. Wait for the choice before using those credentials, writing secrets or dispatching a credentialed job. Honor an explicit choice already made for this repo and team. Continue independent work while waiting. Check the actual team and Sparkle key separately.
+4. Resolve public access before promising anonymous downloads. If source is private, use an authorized public distribution repo or asset host for public releases. Keep the source private. A public feed pointing to a private DMG fails for customers.
 
-## Release Workflow
+## Build or repair the pipeline
 
-### Creating a release
+- [GitHub Actions and versioning](references/github-actions.md) covers the .release layout, semantic-release compatibility, CI, verification, publishing and retries. Start from [the workflow template](assets/release.yml) for a new dispatch workflow. Adapt its project hooks before enabling it.
+- [Signing and packaging](references/scripts.md) covers the Mac hooks, entitlements, nested binaries, two notarizations, and artifact checks.
+- [Sparkle integration](references/sparkle-integration.md) covers the app menu, startup behavior, signed notes, feed generation and cryptographic verification.
+- [Xcode Cloud](references/xcode-cloud.md) covers product connection, shared schemes, tag builds, version stamping and validation. Keep the Developer ID release independent of optional store builds.
+- [Pages and the website](references/distribution.md) covers the update domain, feed recovery, and the latest GitHub version and download on the product site.
 
-1. Ensure all GitHub secrets are configured → See [secrets.md](references/secrets.md)
-2. Create a GitHub Release with a semver tag (e.g. `v1.0.0`)
-3. Write release notes in the release body (Markdown)
-4. The workflow automatically builds, signs, notarizes, and deploys
-5. The DMG appears as a release asset; appcast.xml is deployed to Pages
-6. Users with the app installed receive the update via Sparkle
+## Verify the result
 
-### Pipeline stages
+Run project tests, check the generated project and archived metadata, lint workflows, and test version, signature and failure paths. Verify the actual workflow SHA and job outcomes, including skipped jobs. For publication check the remote tag commit, stable release, anonymous asset download, live feed, update menu, website and requested downstream runs. Test an upgrade from an earlier signed build when available.
 
-| Stage | Tool | Output |
-|-------|------|--------|
-| Archive | `xcodebuild archive` | `.xcarchive` with hardened runtime |
-| Sign Sparkle | `sign-sparkle.sh` | Re-signed Sparkle XPC services + framework |
-| DMG + Notarize | `notary.sh` + `create-dmg` | Notarized, stapled `.dmg` |
-| Appcast | `generate-appcast.sh` | `appcast.xml` with EdDSA signatures |
-| Deploy | GitHub Pages action | `update.{domain}/appcast.xml` |
-
-### Version identifiers
-
-| Field | Build Setting | Source | Example |
-|-------|---------------|--------|---------|
-| Version | `MARKETING_VERSION` | Release tag (e.g. `1.0.0`) | `1.2.3` |
-| Build | `CURRENT_PROJECT_VERSION` | GitHub Actions run number | `42` |
-
-## File Reference
-
-| File | Purpose |
-|------|---------|
-| `.github/workflows/macos-release.yml` | Full release pipeline (build + deploy) |
-| `scripts/ci-set-manual-signing.sh` | Switch to manual code signing for CI |
-| `scripts/update-version.sh` | Stamp version numbers from release tag |
-| `scripts/sign-sparkle.sh` | Re-sign Sparkle framework for notarization |
-| `scripts/notary.sh` | Create DMG and notarize with Apple |
-| `scripts/generate-appcast.sh` | Generate Sparkle appcast.xml feed |
-| `scripts/convert-markdown.py` | Convert release notes to styled HTML |
-| `scripts/update-xml.py` | Patch appcast.xml with release notes links |
-| `bin/generate_appcast` | Sparkle binary for appcast generation |
-
-## Scripts
-
-| Script | Args | Purpose |
-|--------|------|---------|
-| `ci-set-manual-signing.sh` | `<identity> <profile_name>` | Patch project.pbxproj for manual signing |
-| `update-version.sh` | `<version> [build_number]` | Update MARKETING_VERSION and build number |
-| `sign-sparkle.sh` | (none, uses env) | Re-sign Sparkle binaries with hardened runtime |
-| `notary.sh` | (none, uses env) | Create DMG, notarize, and staple |
-| `generate-appcast.sh` | (none, uses env) | Generate appcast.xml with EdDSA signatures |
-| `convert-markdown.py` | `<input.md> <output.html>` | Markdown to styled HTML for release notes |
-| `update-xml.py` | `<appcast.xml> <notes_path> [build_number]` | Add release notes link and build number to appcast |
-
-Read `references/scripts.md` for detailed script documentation including environment variables and implementation details.
-
-## References
-
-- **GitHub Actions workflow** (trigger, jobs, archive command, deploy): [github-actions.md](references/github-actions.md)
-- **Sparkle integration** (Swift setup, Info.plist, SPM dependency): [sparkle-integration.md](references/sparkle-integration.md)
-- **Scripts** (all CI scripts with env vars and behavior): [scripts.md](references/scripts.md)
-- **Secrets management** (required secrets, how to generate each one): [secrets.md](references/secrets.md)
+Report tag, build, SHA, run and public links. Distinguish local checks, Apple acceptance, GitHub publication, Pages, website, Xcode Cloud and installed upgrade evidence. Name any skipped checks or blockers. Leave the target repo with exact verification, publication and recovery commands and secret **names** only.

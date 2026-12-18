@@ -1,0 +1,4 @@
+interface:
+  display_name: "macOS GitHub Release"
+  short_description: "Ship notarized Mac apps with Sparkle and Xcode Cloud"
+  default_prompt: "Use $sparkle-github-release to set up and verify my macOS GitHub release, Sparkle feed, Xcode Cloud and download page."
