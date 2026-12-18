@@ -32,7 +32,7 @@
     },
     {
       "name": "macos-release",
-      "description": "Set up and manage macOS app releases with Sparkle auto-update via GitHub Actions",
+      "description": "Automate macOS GitHub releases, Developer ID notarization, Sparkle updates, Xcode Cloud and the download website",
       "source": "./",
       "strict": false,
       "skills": ["./skills/sparkle-github-release"]
