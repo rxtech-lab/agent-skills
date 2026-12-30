@@ -59,6 +59,20 @@
       "skills": ["./skills/argo-trading"]
     },
     {
+      "name": "film-studio",
+      "description": "Use Film Studio (FlowcyCut) and filmstudio-core to sign in to Flowcy, create videos and MotionSwift animations, mix music and narration, update timelines and render finished films",
+      "source": "./",
+      "strict": false,
+      "skills": [
+        "./skills/film-studio-auth",
+        "./skills/film-studio-create-video",
+        "./skills/film-studio-motion-video",
+        "./skills/film-studio-music-narration",
+        "./skills/film-studio-update",
+        "./skills/film-studio-render"
+      ]
+    },
+    {
       "name": "chippy-mcp",
       "description": "Save, search and list summaries in the user's Chippy library through Chippy's hosted MCP server, using a personal API key; design varied summary and briefing card covers; author animated podcast videos with Magic Move title and ending",
       "source": "./",

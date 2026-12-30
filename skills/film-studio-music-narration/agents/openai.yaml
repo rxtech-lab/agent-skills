@@ -1,0 +1,4 @@
+interface:
+  display_name: "Film Studio · Music and Narration"
+  short_description: "Plan a story and mix voice and music on separate tracks"
+  default_prompt: "Use $film-studio-music-narration to time the visuals to my narration and mix in the supplied music."

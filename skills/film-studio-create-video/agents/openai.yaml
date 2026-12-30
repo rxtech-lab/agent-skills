@@ -1,0 +1,4 @@
+interface:
+  display_name: "Film Studio · Create Video"
+  short_description: "Build a film from local media or generated shots"
+  default_prompt: "Use $film-studio-create-video to make an editable Film Studio cut from my clips and export an MP4."
