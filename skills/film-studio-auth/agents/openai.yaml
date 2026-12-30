@@ -1,0 +1,4 @@
+interface:
+  display_name: "Film Studio · Flowcy Sign-In"
+  short_description: "Connect Film Studio to Flowcy and verify model access"
+  default_prompt: "Use $film-studio-auth to check my Film Studio sign-in and available video models without generating anything."

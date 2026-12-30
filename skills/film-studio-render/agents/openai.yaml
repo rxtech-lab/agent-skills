@@ -1,0 +1,4 @@
+interface:
+  display_name: "Film Studio · Render Video"
+  short_description: "Export and verify a Film Studio sequence or composition"
+  default_prompt: "Use $film-studio-render to export the approved sequence as an MP4 and verify its audio and picture."

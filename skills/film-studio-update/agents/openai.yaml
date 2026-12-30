@@ -1,0 +1,4 @@
+interface:
+  display_name: "Film Studio · Update Film"
+  short_description: "Revise a Film Studio timeline, composition or take"
+  default_prompt: "Use $film-studio-update to revise the opening shot in my Film Studio project and keep the rest intact."

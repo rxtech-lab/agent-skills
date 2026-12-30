@@ -1,0 +1,4 @@
+interface:
+  display_name: "Film Studio · Motion Video"
+  short_description: "Animate editable MotionSwift scenes in Film Studio"
+  default_prompt: "Use $film-studio-motion-video to build a short animated explainer in Film Studio with an editable composition."
